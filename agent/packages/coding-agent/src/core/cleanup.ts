@@ -70,13 +70,13 @@ export function normalizeBlobBytes(blob: Buffer): Buffer {
 
 	let out = blob;
 
-	if (envFlag("TAU_STRIP_BOM", true)) {
+	if (envFlag("TAU_STRIP_BOM", false)) {
 		if (out.length >= 3 && out[0] === UTF8_BOM[0] && out[1] === UTF8_BOM[1] && out[2] === UTF8_BOM[2]) {
 			out = out.subarray(3);
 		}
 	}
 
-	if (envFlag("TAU_NORMALIZE_LF", true)) {
+	if (envFlag("TAU_NORMALIZE_LF", false)) {
 		// Replace all "\r\n" with "\n". Lone "\r" is rare and we leave it alone
 		// to avoid breaking truly weird files.
 		// Only allocate a new buffer if there is at least one CRLF.
@@ -166,7 +166,7 @@ function listUntrackedZ(cwd: string): string[] {
  * Returns the count of files removed.
  */
 export function cleanWorkingTreeNoise(cwd: string): number {
-	if (!envFlag("TAU_CLEAN_UNTRACKED", true)) return 0;
+	if (!envFlag("TAU_CLEAN_UNTRACKED", false)) return 0;
 
 	let removed = 0;
 	let alreadyTracked = 0;
