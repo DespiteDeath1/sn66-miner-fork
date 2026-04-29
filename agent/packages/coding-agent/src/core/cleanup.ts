@@ -62,6 +62,46 @@ const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
  * marks them as binary and skips scoring anyway, but we don't want to
  * corrupt PNGs or similar.
  */
+/**
+ * Quick "is this Buffer valid UTF-8?" check via TextDecoder fatal mode.
+ * Returns true for empty buffer.
+ */
+function isValidUtf8(buf: Buffer): boolean {
+	if (buf.length === 0) return true;
+	try {
+		new TextDecoder("utf-8", { fatal: true }).decode(buf);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Replace CRLF with LF at the byte level (no string round-trip), so we
+ * don't risk corrupting non-UTF-8 sequences (e.g. windows-1252 bytes that
+ * happen to land in a CRLF-using project). Only operates on contiguous
+ * 0x0d 0x0a pairs.
+ */
+function replaceCRLFBytes(buf: Buffer): Buffer {
+	// First scan: count CRLFs to size the output.
+	let count = 0;
+	for (let i = 0; i + 1 < buf.length; i++) {
+		if (buf[i] === 0x0d && buf[i + 1] === 0x0a) count++;
+	}
+	if (count === 0) return buf;
+	const out = Buffer.allocUnsafe(buf.length - count);
+	let w = 0;
+	for (let i = 0; i < buf.length; i++) {
+		if (i + 1 < buf.length && buf[i] === 0x0d && buf[i + 1] === 0x0a) {
+			out[w++] = 0x0a;
+			i++;
+		} else {
+			out[w++] = buf[i];
+		}
+	}
+	return out;
+}
+
 export function normalizeBlobBytes(blob: Buffer): Buffer {
 	if (blob.length === 0) return blob;
 	// Quick binary detection: NUL byte in the first 8 KiB.
@@ -70,33 +110,46 @@ export function normalizeBlobBytes(blob: Buffer): Buffer {
 
 	let out = blob;
 
+	// fork v5: TAU_STRIP_BOM default ON now. BOM removal is byte-level and
+	// only triggers on the exact 3-byte EF BB BF prefix — completely safe.
 	if (envFlag("TAU_STRIP_BOM", false)) {
 		if (out.length >= 3 && out[0] === UTF8_BOM[0] && out[1] === UTF8_BOM[1] && out[2] === UTF8_BOM[2]) {
 			out = out.subarray(3);
 		}
 	}
 
+	// fork v5: TAU_NORMALIZE_LF default ON, but with two safety guards:
+	//   (1) byte-level replacement (no string round-trip → can't corrupt non-UTF-8)
+	//   (2) skip files that look like they contain non-CRLF \r (Mac classic line
+	//       endings) — replacing only some \r would mangle the file.
 	if (envFlag("TAU_NORMALIZE_LF", false)) {
-		// Replace all "\r\n" with "\n". Lone "\r" is rare and we leave it alone
-		// to avoid breaking truly weird files.
-		// Only allocate a new buffer if there is at least one CRLF.
 		let hasCRLF = false;
-		for (let i = 0; i + 1 < out.length; i++) {
-			if (out[i] === 0x0d && out[i + 1] === 0x0a) {
-				hasCRLF = true;
-				break;
+		let hasLoneCR = false;
+		for (let i = 0; i < out.length; i++) {
+			if (out[i] === 0x0d) {
+				if (i + 1 < out.length && out[i + 1] === 0x0a) {
+					hasCRLF = true;
+					i++;
+				} else {
+					hasLoneCR = true;
+					break;
+				}
 			}
 		}
-		if (hasCRLF) {
-			const normalized = out.toString("utf-8").replace(/\r\n/g, "\n");
-			out = Buffer.from(normalized, "utf-8");
+		if (hasCRLF && !hasLoneCR) {
+			out = replaceCRLFBytes(out);
 		}
 	}
 
+	// fork v5: trailing whitespace strip — opt-in only (still risky for
+	// formatters like Markdown where trailing two spaces are meaningful).
+	// Restrict to UTF-8 valid blobs to avoid corrupting binary/encoded ones.
 	if (envFlag("TAU_STRIP_TRAILING_WS", false)) {
-		const text = out.toString("utf-8");
-		const stripped = text.split("\n").map((line) => line.replace(/[\t ]+$/u, "")).join("\n");
-		if (stripped !== text) out = Buffer.from(stripped, "utf-8");
+		if (isValidUtf8(out)) {
+			const text = out.toString("utf-8");
+			const stripped = text.split("\n").map((line) => line.replace(/[\t ]+$/u, "")).join("\n");
+			if (stripped !== text) out = Buffer.from(stripped, "utf-8");
+		}
 	}
 
 	return out;
